@@ -1,0 +1,41 @@
+ASSEMBLY ANIMATION EXPORTER - VALIDATION FIXTURE
+For exporter version 1.2 (the macro can be renamed).
+
+1. Copy Create_Exporter_TestAssembly.FCMacro to your FreeCAD user macro directory.
+2. Run it from Macro > Macros. It creates a new document with seven individual
+   Part::Feature solids and selects all seven. It does NOT modify other documents.
+3. Run your existing AssemblyAnimationExporter.FCMacro, keeping all seven objects
+   selected. This test exercises the non-A2plus selected-solid mode. If needed,
+   select the seven objects again in the tree. Save the fixture as FCStd if desired.
+4. Load Test_valid.json. Enable Check solid intersections and set Samples per
+   stage to 41. Click Export & open HTML. Expected: export succeeds; 123 sampled
+   configurations without volume overlap above the threshold in the exporter.
+   The four fasteners move together +44 mm in Z, the cover moves +30 mm in Z,
+   then the insert moves (+12, 0, +18) mm. Assembly reverses these stages.
+5. In the generated HTML, check all 7 parts, colors, individual transparency,
+   hide/show, animation, step controls, reset, all three section planes, flip,
+   fill, selected-component section, zoom and rotation. A section at Z=8 mm in
+   the assembled state should show four circular holes in the housing (occupied
+   in part by the smaller fasteners), the rectangular cavity, and the rotated
+   insert with its central bore. X=0 and Y=0 should expose the interior cavity.
+6. In the exporter dialog, load Test_collision.json. Keep collision checking
+   enabled, set 41 samples, and export to a NEW name. Expected: export is
+   rejected with an Overlap message naming Fastener 1 and Cover (first sampled
+   move may be sufficient). No new HTML should be produced for the invalid path.
+7. Load Test_valid.json again. Change at least one color in the macro, save the
+   JSON, reset or reopen the dialog and load it. Verify the colors, translation
+   vectors, order and title are restored. Confirm the original CAD placements
+   and colors have not changed.
+8. Open the valid HTML in Firefox and/or Chrome/Edge under Linux and Windows,
+   with network access disabled; verify the same controls. No external files
+   should be needed.
+
+This test is not a real A2plus assembly: it deliberately exercises the exporter
+on selected standard FreeCAD solids, in addition to the already tested A2plus
+example. Later validation should include a second real A2plus assembly
+with repeated part instances, a high-resolution curved part, and 20-50+ parts.
+Collision detection is sampled and reports volume overlap, not continuous
+collision detection or all contact/clearance problems. This fixture has straight
+translation paths only. Its macro was syntax-checked, but FreeCAD itself was
+not available in the preparation environment. Independent OpenCASCADE checks
+are documented in geometry_validation.txt.
