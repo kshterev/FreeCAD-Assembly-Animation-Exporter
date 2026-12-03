@@ -1,0 +1,51 @@
+# FreeCAD macro: independent seven-component fixture for Assembly Animation Exporter 1.2.
+# Creates a new document only. No A2plus add-on is required.
+import FreeCAD as App
+import FreeCADGui as Gui
+import Part
+
+V = App.Vector
+D = App.newDocument('ExporterTestAssembly')
+D.Label = 'Exporter validation - seven components'
+
+def add(name, label, shape, color, pos=(0, 0, 0), angle=0):
+    obj = D.addObject('Part::Feature', name)
+    obj.Label = label
+    obj.Shape = shape
+    obj.Placement = App.Placement(V(*pos), App.Rotation(V(0, 0, 1), angle))
+    obj.ViewObject.ShapeColor = color
+    return obj
+
+holes = [(-24, -14), (24, -14), (-24, 14), (24, 14)]
+base = Part.makeBox(60, 40, 12, V(-30, -20, 0))
+base = base.cut(Part.makeBox(36, 24, 10, V(-18, -12, 3)))
+cover = Part.makeBox(60, 40, 3, V(-30, -20, 0))
+for x, y in holes:
+    base = base.cut(Part.makeCylinder(3.2, 14, V(x, y, -1)))
+    cover = cover.cut(Part.makeCylinder(3.2, 5, V(x, y, -1)))
+cover = cover.cut(Part.makeCylinder(4, 5, V(0, 0, -1)))
+insert = Part.makeBox(20, 10, 5, V(-10, -5, 0))
+insert = insert.cut(Part.makeCylinder(2.5, 7, V(0, 0, -1)))
+# Local coordinate geometry: object placements exercise export of translations and rotations.
+bolt = Part.makeCylinder(2.8, 10).fuse(Part.makeCylinder(5.2, 3, V(0, 0, 10))).removeSplitter()
+objects = [
+    add('Base', 'Housing with cavity', base, (0.62, 0.68, 0.75)),
+    add('Cover', 'Cover with five holes', cover, (0.70, 0.74, 0.79), (0, 0, 12)),
+    add('Insert', 'Rotated insert with bore', insert, (0.22, 0.52, 0.35), (0, 0, 4), 30),
+]
+for i, (x, y) in enumerate(holes, 1):
+    objects.append(add('Bolt%d' % i, 'Fastener %d' % i, bolt.copy(), (0.76, 0.61, 0.29), (x, y, 5)))
+D.recompute()
+for obj in objects:
+    if not obj.Shape.isValid() or len(obj.Shape.Solids) != 1:
+        raise RuntimeError('Invalid fixture solid: ' + obj.Name)
+Gui.activeDocument().activeView().viewAxonometric()
+Gui.activeDocument().activeView().fitAll()
+Gui.Selection.clearSelection()
+# The exporter requires explicit selection for non-A2plus objects.
+for obj in objects:
+    Gui.Selection.addSelection(D.Name, obj.Name)
+App.Console.PrintMessage('\nExporter test assembly created. Seven solid components selected.\n'
+                         'Run AssemblyAnimationExporter.FCMacro without clearing the selection.\n'
+                         'Load Test_valid.json, enable collision checking (41 samples), and export.\n'
+                         'Then load Test_collision.json; the exporter must reject the path.\n')
