@@ -4,6 +4,15 @@
 
 Export a FreeCAD assembly to a single interactive HTML file with animated assembly and disassembly, section views, and individual component colors. Recipients can inspect the result in a modern browser without FreeCAD, Internet access, or WebGL. The viewer uses CPU-based Canvas 2D rendering.
 
+## Quick downloads
+
+| Download | Description |
+| --- | --- |
+| [**FreeCAD macro (v1.2)**](https://raw.githubusercontent.com/kshterev/FreeCAD-Assembly-Animation-Exporter/v1.2/AssemblyAnimationExporter.FCMacro) | Single self-contained macro; save as `AssemblyAnimationExporter.FCMacro` in your FreeCAD macro directory. |
+| [**Interactive example (HTML)**](https://raw.githubusercontent.com/kshterev/FreeCAD-Assembly-Animation-Exporter/v1.2/examples/Reference_viewer.html) | Synthetic seven-component assembly. Save the file locally and open it in a browser. |
+| [**Complete source and tests (ZIP)**](https://github.com/kshterev/FreeCAD-Assembly-Animation-Exporter/archive/refs/tags/v1.2.zip) | Versioned archive containing documentation, examples and validation files. |
+| [Release notes](https://github.com/kshterev/FreeCAD-Assembly-Animation-Exporter/releases/latest) | Latest published release. |
+
 ## Features
 
 - User-defined straight-line translations in global CAD coordinates (mm).
