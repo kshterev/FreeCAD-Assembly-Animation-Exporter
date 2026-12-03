@@ -1,0 +1,57 @@
+AssemblyAnimationExporter collision regression tests T10–T12
+CadQuery 2.8.0; OCP 7.9.3.1 (adapter; not native FreeCAD)
+Exporter: /mnt/data/AssemblyAnimationExporter_v1.2.FCMacro
+SHA256: 0a46760d344f4ac7c9ce118b76511099d6feecfed237fd6306c4679032e25d69
+Units: mm, mm^3; elapsed seconds; reported overlap at first detected sample.
+No CAD document or original exporter is modified.
+
+T10 — touching / separated solids (no positive-volume intersection)
+T10 face | PASS | expected=False | detected=False | t=- | V=- | checked=1 | 0.0027s
+T10 edge | PASS | expected=False | detected=False | t=- | V=- | checked=1 | 0.0018s
+T10 point | PASS | expected=False | detected=False | t=- | V=- | checked=1 | 0.0019s
+T10 gap 1e-6 | PASS | expected=False | detected=False | t=- | V=- | checked=1 | 0.0018s
+T10 gap 1e-9 | PASS | expected=False | detected=False | t=- | V=- | checked=1 | 0.0017s
+T10 sliding along contacting face | PASS | expected=False | detected=False | t=- | V=- | checked=41 | 0.0143s
+T10 rotated face (overlapping AABBs) | PASS | expected=False | detected=False | t=- | V=- | checked=1 | 0.0056s
+
+T11 — cube overlap depth d; analytical overlap = side^2*d
+T11 side=1 d=0.0001 | PASS | expected=True | detected=True | t=0 | V=0.0001 | checked=1 | 0.0086s | analytical V=0.0001, common V=0.0001, cutoff=1e-10, above cutoff=True
+T11 side=1 d=1e-05 | PASS | expected=True | detected=True | t=0 | V=1e-05 | checked=1 | 0.0064s | analytical V=1e-05, common V=1e-05, cutoff=1e-10, above cutoff=True
+T11 side=1 d=1e-06 | PASS | expected=True | detected=True | t=0 | V=1e-06 | checked=1 | 0.0065s | analytical V=1e-06, common V=1e-06, cutoff=1e-10, above cutoff=True
+T11 side=1 d=5e-07 | PASS | expected=True | detected=True | t=0 | V=5e-07 | checked=1 | 0.0063s | analytical V=5e-07, common V=5e-07, cutoff=1e-10, above cutoff=True
+T11 side=1 d=2e-07 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0046s | analytical V=2e-07, common V=0, cutoff=1e-10, above cutoff=True
+T11 side=1 d=1e-07 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0038s | analytical V=1e-07, common V=0, cutoff=1e-10, above cutoff=True
+T11 side=1 d=5e-08 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0038s | analytical V=5e-08, common V=0, cutoff=1e-10, above cutoff=True
+T11 side=1 d=1e-08 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0039s | analytical V=1e-08, common V=0, cutoff=1e-10, above cutoff=True
+T11 side=1 d=1e-09 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0045s | analytical V=1e-09, common V=0, cutoff=1e-10, above cutoff=True
+T11 side=1 d=1e-10 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0037s | analytical V=1e-10, common V=0, cutoff=1e-10, above cutoff=False
+T11 side=1 d=1e-11 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0041s | analytical V=1e-11, common V=0, cutoff=1e-10, above cutoff=False
+T11 side=0.01 d=0.0001 | PASS | expected=True | detected=True | t=0 | V=1e-08 | checked=1 | 0.0076s | analytical V=1e-08, common V=1e-08, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=1e-05 | PASS | expected=True | detected=True | t=0 | V=1e-09 | checked=1 | 0.0078s | analytical V=1e-09, common V=1e-09, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=1e-06 | PASS | expected=True | detected=True | t=0 | V=1e-10 | checked=1 | 0.0055s | analytical V=1e-10, common V=1e-10, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=5e-07 | PASS | expected=True | detected=True | t=0 | V=5e-11 | checked=1 | 0.0061s | analytical V=5e-11, common V=5e-11, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=2e-07 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0051s | analytical V=2e-11, common V=0, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=1e-07 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0042s | analytical V=1e-11, common V=0, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=5e-08 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0042s | analytical V=5e-12, common V=0, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=1e-08 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0039s | analytical V=1e-12, common V=0, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=1e-09 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0039s | analytical V=1e-13, common V=0, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=1e-10 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0043s | analytical V=1e-14, common V=0, cutoff=1e-16, above cutoff=True
+T11 side=0.01 d=1e-11 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0040s | analytical V=1e-15, common V=0, cutoff=1e-16, above cutoff=True
+T11 — corner overlap of two 100 mm cubes: analytical V=d^3, cutoff=1e-4 mm^3
+T11 corner d=0.1 | PASS | expected=True | detected=True | t=0 | V=0.001 | checked=1 | 0.0060s | analytical V=0.001, common V=0.001, cutoff=0.0001, above cutoff=True
+T11 corner d=0.05 | PASS | expected=True | detected=True | t=0 | V=0.000125 | checked=1 | 0.0174s | analytical V=0.000125, common V=0.000125, cutoff=0.0001, above cutoff=True
+T11 corner d=0.04 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0073s | analytical V=6.4e-05, common V=6.4e-05, cutoff=0.0001, above cutoff=False
+T11 corner d=0.01 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=1 | 0.0057s | analytical V=1e-06, common V=1e-06, cutoff=0.0001, above cutoff=False
+
+T12 — transient intersection: stationary wall x=[5.12,5.13], moving box x=[0,0.02]+10*t; y,z=[0,1].
+Analytical positive-volume overlap iff 0.510<t<0.513; peak V=0.01 mm^3. Endpoints are disjoint.
+T12 N=2 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=2 | 0.0022s | step=10 mm; analytical sample inside overlap=False
+T12 N=11 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=11 | 0.0097s | step=1 mm; analytical sample inside overlap=False
+T12 N=41 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=41 | 0.0177s | step=0.25 mm; analytical sample inside overlap=False
+T12 N=81 | PASS | expected=True | detected=True | t=0.5125 | V=0.005 | checked=42 | 0.0184s | step=0.125 mm; analytical sample inside overlap=True
+T12 N=101 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=101 | 0.0330s | step=0.1 mm; analytical sample inside overlap=False
+T12 N=201 | FAIL (missed geometric overlap) | expected=True | detected=False | t=- | V=- | checked=201 | 0.0698s | step=0.05 mm; analytical sample inside overlap=False
+T12 N=335 | PASS | expected=True | detected=True | t=0.511976 | V=0.01 | checked=172 | 0.0562s | step=0.0299401198 mm; analytical sample inside overlap=True
+T12 N=401 | PASS | expected=True | detected=True | t=0.5125 | V=0.005 | checked=206 | 0.0748s | step=0.025 mm; analytical sample inside overlap=True
+T12 N=501 | PASS | expected=True | detected=True | t=0.512 | V=0.01 | checked=257 | 0.0843s | step=0.02 mm; analytical sample inside overlap=True
+T12 N=1001 | PASS | expected=True | detected=True | t=0.511 | V=0.01 | checked=512 | 0.1535s | step=0.01 mm; analytical sample inside overlap=True
