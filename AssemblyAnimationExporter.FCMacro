@@ -1,0 +1,464 @@
+# Assembly Animation Exporter, version 1.2
+# Viewer based on the previously tested Microchannel v3 Canvas renderer.
+import argparse
+import html
+import importlib
+import json
+import math
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+import tempfile
+import webbrowser
+
+VERSION = '1.2'
+def decode_html(text):
+    m=re.search(r'\bconst\s+data\s*=\s*(?=\{)',text)
+    if not m:
+        raise ValueError('FreeCAD embedded JSON (const data) not found')
+    src,_=json.JSONDecoder().raw_decode(text[m.end():]); parts=[]
+    def decode(s):
+        n=int(s[0]); base=src['base']; radix=len(base)
+        if n<1 or (len(s)-1)%n: raise ValueError('Invalid base encoding')
+        return [sum(base.index(c)*radix**i for i,c in enumerate(s[k:k+n])) for k in range(1,len(s),n)]
+    def decode_float(s):
+        base=src['base']; fbase=src['baseFloat']; r=len(base); fr=len(fbase)
+        if len(s)%4: raise ValueError('Invalid float encoding')
+        result=[]
+        for k in range(0,len(s),4):
+            v=sum(base.index(c)*r**i for i,c in enumerate(s[k:k+4])); chars=[]
+            for i in range(7):
+                v,d=divmod(v,fr); chars.append(fbase[d])
+            if v: raise ValueError('Float encoding overflow')
+            result.append(''.join(reversed(chars)))
+        return json.loads('['+''.join(result).rstrip(fbase[0])+']')
+    def rgb(s):
+        s=s.lstrip('#')
+        if len(s)!=6: raise ValueError('Unexpected color '+s)
+        return [int(s[i:i+2],16)/255 for i in (0,2,4)]
+    for ob in src['objects']:
+        if src.get('compressed'):
+            fs=decode_float(ob['floats']); vv=[fs[i] for i in decode(ob['verts'])]; ff=decode(ob['facets']); ww=[[fs[i] for i in decode(w)] for w in ob['wires']]; groups=[decode(x) for x in ob.get('facesToFacets',[])]
+        else:
+            vv=list(map(float,ob['verts'])); ff=list(map(int,ob['facets'])); ww=[list(map(float,w)) for w in ob['wires']]; groups=[list(map(int,x)) for x in ob.get('facesToFacets',[])]
+        if not vv: continue
+        if len(vv)%3 or len(ff)%3 or any(i<0 or i>=len(vv)//3 for i in ff): raise ValueError('Invalid vertex/face data')
+        color=rgb(ob['color']); colors=[color for _ in range(len(ff)//3)]
+        for i,g in enumerate(groups):
+            c=rgb(ob['faceColors'][i]) if ob.get('faceColors') else color
+            for k in g: colors[k]=c
+        vs=[v for i in ff for v in vv[3*i:3*i+3]]
+        es=[v for w in ww for i in range(0,len(w)-3,3) for v in w[i:i+6]]
+        if not vs: continue
+        parts.append(dict(name=ob['name'],color=color,opacity=float(ob.get('opacity',1)),vertices=vs,edges=es,faceColors=colors))
+    cam=src.get('camera',{}); camera=[cam.get('position_'+c,1) for c in 'xyz']
+    return dict(parts=parts,camera=camera)
+
+
+def tag(x): return x.tag.split('}')[-1]
+def nums(s): return [float(v) for v in re.split(r'[\s,]+',s.strip()) if v]
+def getnums(x,k,default): return nums(x.attrib[k]) if k in x.attrib else default
+
+def ident(): return [[1.,0.,0.,0.],[0.,1.,0.,0.],[0.,0.,1.,0.],[0.,0.,0.,1.]]
+def mm(a,b): return [[sum(a[i][k]*b[k][j] for k in range(4)) for j in range(4)] for i in range(4)]
+def mv(a,b): return [sum(a[i][k]*b[k] for k in range(4)) for i in range(3)]
+def tr(v):
+    a=ident()
+    for i in range(3): a[i][3]=v[i]
+    return a
+
+def sc(v):
+    a=ident()
+    for i in range(3): a[i][i]=v[i]
+    return a
+
+def rot(v):
+    x,y,z,t=v; l=math.sqrt(x*x+y*y+z*z)
+    if l<1e-20 or t==0: return ident()
+    x,y,z=x/l,y/l,z/l; c=math.cos(t); s=math.sin(t); d=1-c
+    return [[c+x*x*d,x*y*d-z*s,x*z*d+y*s,0],[y*x*d+z*s,c+y*y*d,y*z*d-x*s,0],[z*x*d-y*s,z*y*d+x*s,c+z*z*d,0],[0,0,0,1]]
+
+def transform(x):
+    t=getnums(x,'translation',[0,0,0]); c=getnums(x,'center',[0,0,0]); r=getnums(x,'rotation',[0,0,1,0]); sr=getnums(x,'scaleOrientation',[0,0,1,0]); s=getnums(x,'scale',[1,1,1]); a=ident()
+    for b in (tr(t),tr(c),rot(r),rot(sr),sc(s),rot(sr[:3]+[-sr[3]]),tr([-v for v in c])): a=mm(a,b)
+    return a
+
+def polygons(s):
+    out=[]; poly=[]
+    for n in re.findall(r'-?\d+',s):
+        i=int(n)
+        if i==-1:
+            if poly: out.append(poly); poly=[]
+        elif i<0: raise ValueError('Invalid X3D index')
+        else: poly.append(i)
+    if poly: out.append(poly)
+    return out
+
+def decode_xhtml(text):
+    root=ET.fromstring(text); defs={x.attrib['DEF']:x for x in root.iter() if 'DEF' in x.attrib}; parts=[]
+    def resolve(x): return defs[x.attrib['USE']] if 'USE' in x.attrib else x
+    def child(x,t): return next((resolve(y) for y in x if tag(y)==t),None)
+    scene=next((x for x in root.iter() if tag(x)=='Scene'),None)
+    if scene is None: raise ValueError('No X3D Scene found')
+    view=next((x for x in scene if tag(x)=='Viewpoint'),None)
+    cam=getnums(view,'position',[1,-1,1]) if view is not None else [1,-1,1]
+    def newpart(name): return dict(name=name,color=[.8,.8,.8],opacity=1,vertices=[],edges=[],faceColors=[])
+    def walk(x,mat,part=None):
+        x=resolve(x); t=tag(x)
+        if t=='Transform':
+            mat=mm(mat,transform(x))
+            if part is None:
+                part=newpart('Component '+str(len(parts)+1)+' ('+x.get('DEF','Transform')+')'); parts.append(part)
+        elif t=='Shape':
+            geom=next((resolve(y) for y in x if tag(y) in ('IndexedFaceSet','IndexedLineSet','PointSet')),None)
+            if geom is None: raise ValueError('Unsupported X3D Shape (expected IndexedFaceSet, IndexedLineSet or PointSet)')
+            typ=tag(geom)
+            if typ=='PointSet': return # FreeCAD exports redundant vertex markers; surfaces and edges retained.
+            if part is None:
+                part=newpart('Component '+str(len(parts)+1));parts.append(part)
+            coord=child(geom,'Coordinate')
+            if coord is None: raise ValueError('Missing X3D coordinates')
+            arr=nums(coord.get('point','')); pts=[mv(mat,arr[i:i+3]+[1]) for i in range(0,len(arr),3)]
+            polys=polygons(geom.get('coordIndex',''))
+            if typ=='IndexedLineSet':
+                part['edges'] += [v for poly in polys for a,b in zip(poly,poly[1:]) for i in (a,b) for v in pts[i]];return
+            app=child(x,'Appearance'); material=child(app,'Material') if app is not None else None
+            color=getnums(material,'diffuseColor',[.8,.8,.8]) if material is not None else [.8,.8,.8]; opacity=1-getnums(material,'transparency',[0])[0] if material is not None else 1
+            if part['vertices'] and abs(part['opacity']-opacity)>1e-8: raise ValueError('Different material opacities within one transform are not yet supported')
+            part['color']=color;part['opacity']=opacity
+            colnode=child(geom,'Color'); cols=nums(colnode.get('color','')) if colnode is not None else []; palette=[cols[i:i+3] for i in range(0,len(cols),3)]
+            if palette and geom.get('colorPerVertex','true').lower()!='false': raise ValueError('Per-vertex X3D colors are not yet supported')
+            cidx=[int(v) for v in re.findall(r'-?\d+',geom.get('colorIndex','')) if int(v)>=0]
+            for k,poly in enumerate(polys):
+                if len(poly)<3: continue
+                if len(poly)>3 and geom.get('convex','true').lower()=='false': raise ValueError('Nonconvex X3D polygon not supported')
+                c=palette[cidx[k] if cidx else k] if palette else color
+                for i in range(1,len(poly)-1):
+                    indices=[poly[0],poly[i],poly[i+1]]
+                    if geom.get('ccw','true').lower()=='false': indices.reverse()
+                    part['vertices'] += [v for j in indices for v in pts[j]];part['faceColors'].append(c)
+            return
+        elif t not in ('Scene','Group','StaticGroup','Switch','Collision','Anchor','Viewpoint','NavigationInfo','Background','WorldInfo'):
+            raise ValueError('Unsupported X3D scene element: '+t)
+        if t in ('Switch','Collision','Anchor'):
+            raise ValueError('Unsupported X3D scene element: '+t)
+        for y in x:
+            walk(y,mat,part)
+    walk(scene,ident());return dict(parts=[p for p in parts if p['vertices']],camera=cam)
+
+
+
+
+def read_export(path):
+    path = Path(path)
+    text = path.read_text(encoding='utf-8-sig')
+    return (decode_xhtml(text) if path.suffix.lower() in ('.xhtml', '.x3d') else decode_html(text))['parts']
+
+
+def bounds(p):
+    v = p['vertices']
+    return [[min(v[i::3]), max(v[i::3])] for i in range(3)]
+
+
+def fmt_config(parts, title):
+    return {'version': 1, 'title': title, 'parts': [
+        {'id': p.get('id',p['name']), 'name': p['name'], 'order': 0, 'delta': [0,0,0]}
+        for p in parts]}
+
+
+def prepare(parts, config):
+    if not parts:
+        raise ValueError('No surface components found.')
+    if config.get('version') != 1:
+        raise ValueError('Unsupported configuration version.')
+    ids = [p.get('id',p['name']) for p in parts]
+    if len(set(ids)) != len(ids):
+        raise ValueError('Duplicate component identifiers: export separate uniquely named objects.')
+    rows = config['parts']
+    if len({r['id'] for r in rows}) != len(rows) or set(ids) != {r['id'] for r in rows}:
+        raise ValueError('Configuration components do not match the model. Create a new configuration.')
+    by_id = {r['id']:r for r in rows}
+    result=[]
+    for p, ident in zip(parts,ids):
+        row=by_id[ident]
+        order=row['order']; delta=list(row['delta'])
+        if isinstance(order,bool) or not isinstance(order,int) or order<0 or order>len(parts):
+            raise ValueError('Order must be an integer from 0 to number of parts: '+ident)
+        if len(delta)!=3 or not all(isinstance(x,(int,float)) and math.isfinite(x) for x in delta):
+            raise ValueError('Invalid translation vector: '+ident)
+        if order==0 and any(delta):
+            raise ValueError('Fixed part (order 0) must have zero translation: '+ident)
+        if order>0 and not any(delta):
+            raise ValueError('Moving part must have a nonzero translation: '+ident)
+        v=list(p['vertices']); e=list(p.get('edges',[]))
+        if not v or len(v)%9 or len(e)%6 or not all(math.isfinite(x) for x in v+e):
+            raise ValueError('Invalid triangulated geometry: '+ident)
+        normals=[]
+        for k in range(0,len(v),9):
+            a,b,c=v[k:k+3],v[k+3:k+6],v[k+6:k+9]
+            u=[b[i]-a[i] for i in range(3)]; w=[c[i]-a[i] for i in range(3)]
+            n=[u[1]*w[2]-u[2]*w[1],u[2]*w[0]-u[0]*w[2],u[0]*w[1]-u[1]*w[0]]
+            l=math.sqrt(sum(x*x for x in n)); n=[x/l for x in n] if l else [0,0,1]
+            normals.extend(n*3)
+        color=list(row.get('color',p.get('color',[.8,.8,.8])))
+        colors=p.get('faceColors',[]) if 'color' not in row else []
+        opacity=float(row.get('opacity',p.get('opacity',1)))
+        if not math.isfinite(opacity) or not 0<=opacity<=1 or len(color)!=3 or any(not 0<=x<=1 for x in color):
+            raise ValueError('Invalid display properties: '+ident)
+        if colors and len(colors)!=len(v)//9:
+            raise ValueError('Incorrect face color count: '+ident)
+        box=bounds(p)
+        result.append(dict(id=ident,name=str(row.get('name',p['name'])),order=order,delta=delta,
+            vertices=v,edges=e,normals=normals,color=color,faceColors=colors,opacity=opacity,
+            center=[(a+b)/2 for a,b in box]))
+    used=sorted({p['order'] for p in result if p['order']})
+    if used!=list(range(1,len(used)+1)):
+        raise ValueError('Disassembly stages must be consecutive: 1, 2, 3, ... (same number = simultaneous movement).')
+    return result
+
+
+def safe_json(value):
+    return json.dumps(value,ensure_ascii=True,separators=(',',':'),allow_nan=False).replace('<','\\u003c').replace('>','\\u003e').replace('&','\\u0026')
+
+
+def write_viewer(parts, config, destination, source, note=None):
+    model=prepare(parts,config)
+    bb=[bounds(p) for p in model]
+    span=max(max(box[i][1]+max(0,p['delta'][i]) for box,p in zip(bb,model))-
+             min(box[i][0]+min(0,p['delta'][i]) for box,p in zip(bb,model)) for i in range(3))
+    settings={'span':max(span,1e-9),'note':note or 'Disassembly order shown; assemble in reverse. Paths are user-defined and have not been checked for collisions.'}
+    if 'sectionPosition' in config:
+        section=config['sectionPosition']
+        if len(section)!=3 or not all(math.isfinite(x) for x in section):
+            raise ValueError('sectionPosition must contain three finite coordinates.')
+        settings['sectionPosition']=section
+    values={'TITLE':html.escape(str(config.get('title','Assembly'))),'SOURCE':html.escape(str(source)),
+            'MODEL':safe_json(model),'SETTINGS':safe_json(settings)}
+    output=re.sub(r'@@(TITLE|SOURCE|MODEL|SETTINGS)@@',lambda m:values[m[1]],VIEWER_TEMPLATE)
+    destination=Path(destination)
+    destination.write_text(output,encoding='utf-8')
+    return destination
+
+
+def cli():
+    parser=argparse.ArgumentParser(description='Offline FreeCAD assembly viewer with disassembly and sections.')
+    parser.add_argument('input',type=Path,help='Native FreeCAD WebGL HTML or X3DOM XHTML export')
+    parser.add_argument('-c','--config',type=Path,help='JSON disassembly configuration; omitted = static viewer')
+    parser.add_argument('-o','--output',type=Path,help='Output standalone HTML')
+    parser.add_argument('--init-config',type=Path,metavar='JSON',help='Write editable configuration with all parts fixed, then exit')
+    args=parser.parse_args()
+    try:
+        parts=read_export(args.input)
+        config=fmt_config(parts,args.input.stem)
+        if args.init_config:
+            if args.init_config.exists(): raise ValueError('Configuration file already exists.')
+            args.init_config.write_text(json.dumps(config,indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+            print('Created',args.init_config);return 0
+        if args.config: config=json.loads(args.config.read_text(encoding='utf-8-sig'))
+        dst=args.output or args.input.with_name(args.input.stem+'_disassembly_section.html')
+        if dst.resolve()==args.input.resolve(): raise ValueError('Output must not overwrite original export.')
+        write_viewer(parts,config,dst,args.input.name)
+        print('Created',dst,'|',len(parts),'components |',sum(len(p['vertices'])//9 for p in parts),'triangles')
+        return 0
+    except Exception as exc:
+        print('Export failed:',exc,file=sys.stderr);return 1
+
+
+VIEWER_TEMPLATE = '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>@@TITLE@@ | Assembly viewer</title>\n<style>\n:root{color-scheme:light;--ink:#172637;--muted:#526478;--line:#dce4ec;--paper:#fff;--accent:#17656c;--bg:#edf2f7}*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;color:var(--ink);background:var(--bg)}header{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:17px 24px;background:var(--paper);border-bottom:1px solid var(--line)}h1{font-size:21px;line-height:1.2;margin:0 0 3px;letter-spacing:-.025em}header p{font-size:12px;color:var(--muted);margin:0}.tag{border:1px solid var(--line);border-radius:20px;padding:5px 10px;font-size:12px;color:var(--muted);white-space:nowrap}main{display:grid;grid-template-columns:minmax(0,1fr) 286px;gap:14px;padding:14px;max-width:1800px;margin:auto}.viewer,.panel{background:var(--paper);border:1px solid var(--line);border-radius:12px;overflow:hidden}.viewer{display:flex;flex-direction:column;min-width:0;align-self:start}.stage{position:relative;min-height:320px;height:clamp(390px,67vh,1000px);background:#f7f9fc;overflow:hidden}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}.stage-label{position:absolute;top:15px;left:15px;pointer-events:none;background:rgba(255,255,255,.92);border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:12px;box-shadow:0 1px 5px #0000000a}.stage-label strong{display:block;color:var(--accent);font-size:13px}.stage-label span{color:var(--muted)}.axis{position:absolute;bottom:15px;left:14px;width:86px;height:86px;pointer-events:none}.scale{position:absolute;right:17px;bottom:18px;font-size:12px;text-align:center;pointer-events:none;color:var(--muted)}.scale-line{height:6px;border:1px solid #596b7d;border-top:none;margin:auto}.hint{position:absolute;top:14px;right:14px;font-size:11px;color:var(--muted);pointer-events:none;background:#ffffffd9;border-radius:6px;padding:5px 8px}.timeline{padding:14px 18px 16px;border-top:1px solid var(--line)}.timeline-top,.ticks,.controls,.presets{display:flex;align-items:center;gap:8px}.timeline-top{justify-content:space-between}.timeline-top strong{font-size:14px}.timeline-top span{font-size:12px;color:var(--muted)}input[type=range]{width:100%;accent-color:var(--accent);margin:8px 0 3px;cursor:pointer}.ticks{justify-content:space-between;color:var(--muted);font-size:11px;margin-bottom:12px}.ticks span{width:33.33%}.ticks span:nth-child(2){text-align:center}.ticks span:last-child{text-align:right}.controls{flex-wrap:wrap}button,select{font:inherit;border:1px solid #cdd8e3;border-radius:7px;color:var(--ink);background:white;min-height:34px;padding:6px 10px;cursor:pointer}button:hover,select:hover{background:#edf4f5;border-color:#94b3bc}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #218891;outline-offset:2px}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button.primary:hover{background:#124d54}button:disabled{opacity:.42;cursor:default}.panel{padding:16px;align-self:start;overflow:auto}@media(min-width:851px){.panel{max-height:calc(clamp(390px,67vh,1000px) + 145px)}}.section+.section{border-top:1px solid var(--line);padding-top:15px;margin-top:15px}.section h2{font-size:13px;margin:0 0 10px;letter-spacing:.015em}.component{display:grid;grid-template-columns:32px minmax(0,1fr) auto;align-items:center;gap:9px;padding:7px 0}.swatch{width:30px;height:25px;padding:2px;border-radius:5px;border:1px solid #cdd8e3;background:white;cursor:pointer}.component label{overflow-wrap:anywhere}.color-reset{font-size:12px;min-height:28px;padding:3px 8px;grid-column:2 / 4;justify-self:start}.component label{cursor:pointer}.component small{display:block;color:var(--muted);font-size:11px}.component input{accent-color:var(--accent)}.panel select{width:100%;margin-top:5px}.formlabel{font-size:12px;color:var(--muted);display:block;margin-top:8px}.presets{display:grid;grid-template-columns:1fr 1fr}.presets button{font-size:12px;padding:6px}.option{display:flex;align-items:center;gap:7px;font-size:12px;margin:9px 0}.option input{accent-color:var(--accent)}.path{font-size:12px;margin:7px 0;color:var(--muted)}.path strong{color:var(--ink)}.note{font-size:11px;color:var(--muted);margin:9px 0 0}.foot{font-size:11px;color:var(--muted);padding:0 16px 15px;max-width:1800px;margin:auto}.error{display:none;position:absolute;inset:30px;background:white;padding:25px;border:1px solid #bbb;z-index:3}.error.show{display:block}.section-row{display:flex;align-items:center;gap:8px}.section-row input[type=number]{font:inherit;width:100%;min-width:0;padding:6px;border:1px solid #cdd8e3;border-radius:7px}.section-range{display:flex;justify-content:space-between;color:var(--muted);font-size:11px}.section-status{position:absolute;bottom:15px;left:105px;background:#ffffffdf;padding:5px 8px;border:1px solid var(--line);border-radius:6px;font-size:12px;color:#995414;pointer-events:none}.section-status[hidden],#sectionSettings[hidden]{display:none}@media(max-width:850px){main{grid-template-columns:1fr}.stage{height:55vh;min-height:310px}.panel{display:grid;grid-template-columns:1fr 1fr;gap:16px}.section+.section{margin:0;padding:0;border:0}}@media(max-width:510px){header{padding:13px}.tag,.hint{display:none}main{padding:7px;gap:7px}.panel{display:block}.section+.section{border-top:1px solid var(--line);margin-top:12px;padding-top:12px}.timeline{padding:10px}.ticks{font-size:10px}}\n</style></head>\n<body><header><div><h1>@@TITLE@@</h1><p>Interactive assembly · Portable CPU viewer · Sections</p></div><div class="tag">Offline 3D viewer · CPU rendering · mm</div></header>\n<main><section class="viewer" aria-label="3D viewer"><div class="stage" id="stage"><canvas id="cad" aria-label="Interactive model. Drag to rotate; scroll to zoom."></canvas><div class="stage-label"><strong id="stateLabel">Assembled</strong><span id="stateSub">All parts in original CAD positions</span></div><div class="hint">Drag: rotate · Scroll: zoom · Shift+drag: pan</div><svg id="axis" class="axis" viewBox="0 0 86 86" aria-hidden="true"></svg><div class="section-status" id="sectionStatus" hidden></div><div class="scale"><div id="scaleLine" class="scale-line"></div><span id="scaleText"></span></div><div id="error" class="error">The viewer could not initialize. Try opening the file in another browser.</div></div>\n<div class="timeline"><div class="timeline-top"><strong>Assembly sequence</strong><span id="stepText">Assembled</span></div><input id="scrub" autocomplete="off" type="range" min="0" max="1" step="0.001" value="0" aria-label="Assembly progress"><div class="ticks"><span>Assembled</span><span>Disassembly progress</span><span>Disassembled</span></div><div class="controls"><button id="assemble" class="primary">◀ Assemble</button><button id="pause">Ⅱ Pause</button><button id="disassemble" class="primary">Disassemble ▶</button><button id="prev">‹ Step</button><button id="next">Step ›</button><button id="reset">Reset</button><label class="formlabel" style="margin:0 0 0 auto">Speed <select id="speed" autocomplete="off" style="padding:4px 7px;min-height:34px"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label></div></div></section>\n<aside class="panel"><div class="section"><h2>Components</h2><div id="partList"></div><p class="note">Click the color swatch to change a component’s color. Reset color restores its exported colors, including individual face colors. Changes here apply to this viewing session only.</p><label class="option"><input type="checkbox" autocomplete="off" id="edges" checked> Show CAD edges</label></div>\n<div class="section"><h2>Slice / Section</h2>\n<label class="option"><input type="checkbox" id="sectionEnabled" autocomplete="off"> Enable section</label>\n<div id="sectionSettings" hidden>\n<label class="formlabel" for="sectionAxis">Cutting plane (global CAD axes)</label><select id="sectionAxis" autocomplete="off"><option value="0">X · YZ plane</option><option value="1">Y · XZ plane</option><option value="2">Z · XY plane</option></select>\n<label class="formlabel" for="sectionPosition">Position (mm)</label><div class="section-row"><input id="sectionPosition" type="number" step="0.000001" autocomplete="off"><button id="sectionCenter" title="Set plane at assembly origin">Zero</button></div>\n<input id="sectionSlider" type="range" step="0.000001" aria-label="Section position in millimetres" autocomplete="off"><div class="section-range"><span id="sectionMin"></span><span id="sectionMax"></span></div>\n<label class="formlabel" for="sectionSide">Retained side</label><select id="sectionSide" autocomplete="off"><option value="-1">Negative side (≤ plane)</option><option value="1">Positive side (≥ plane)</option></select>\n<label class="formlabel" for="sectionScope">Apply to</label><select id="sectionScope" autocomplete="off"><option value="all">All components</option></select>\n<label class="option"><input type="checkbox" id="sectionCap" autocomplete="off" checked> Fill cut surfaces</label>\n<div class="presets"><button id="sectionFlip">Flip side</button><button id="sectionNormal">Normal view</button></div>\n<p class="note">Section follows the fixed CAD coordinate system during animation. Orange shows cut material on closed solids; openings remain hollow.</p></div></div>\n<div class="section"><h2>Camera presets</h2><div class="presets"><button id="overview">Overview</button><button id="front">View +X</button><button id="side">View +Y</button><button id="bottom">View −Z</button><button id="top">View +Z</button><button id="back">View −X</button></div><label class="formlabel" for="focusPart">Focus component</label><select id="focusPart"></select><button id="focusButton" style="width:100%;margin-top:5px">Fit component</button><p class="note">True geometric scale; drag to orbit and Shift+drag to pan.</p></div>\n<div class="section"><h2>Disassembly path</h2><div id="pathList"></div><p class="note" id="pathNote"></p></div></aside></main>\n<div class="foot">Source: @@SOURCE@@ · CPU rasterization, no WebGL or Internet. Sections are computed on the triangulated surfaces, not exact CAD BREP intersections. Cap filling assumes closed, consistently tessellated solids. Transparency uses a bounded depth buffer. Review trajectories before physical assembly.</div>\n<script>\n\'use strict\';\nwindow.addEventListener(\'error\', e=>{const box=document.getElementById(\'error\'); if(box){box.textContent=\'Viewer error: \'+(e.message||\'Unexpected error\');box.classList.add(\'show\');}});\nconst model=@@MODEL@@;\nconst settings=@@SETTINGS@@;\nconst $=id=>document.getElementById(id), canvas=$(\'cad\');\n// Always use the same well-supported Canvas 2D context. No WebGL calls.\nconst ctx=canvas.getContext(\'2d\',{alpha:false});\nif(!ctx)throw new Error(\'Canvas 2D is unavailable\');\nfor(const p of model)p.show=true;\nconst stages=model.reduce((m,p)=>Math.max(m,p.order),0);\n$(\'scrub\').max=Math.max(1,stages);$(\'scrub\').disabled=!stages;$(\'scrub\').value=0;$(\'speed\').value=\'1\';$(\'edges\').checked=true;\nconst add=(a,b)=>a.map((x,i)=>x+b[i]), sub=(a,b)=>a.map((x,i)=>x-b[i]), mul=(a,s)=>a.map(x=>x*s),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],unit=a=>mul(a,1/Math.hypot(...a)),clamp=(x,a,b)=>Math.max(a,Math.min(b,x));\nlet t=0,playing=0,last=0,az=-.48,el=.30,target=[0,0,0],half=24,mode=\'overview\',width=1,height=1,focusIndex=-1;\nconst sectionBounds=[0,1,2].map(a=>{let lo=Infinity,hi=-Infinity;for(const p of model){for(let k=a;k<p.vertices.length;k+=3){lo=Math.min(lo,p.vertices[k],p.vertices[k]+p.delta[a]);hi=Math.max(hi,p.vertices[k],p.vertices[k]+p.delta[a]);}}return [lo-.001,hi+.001]});\nconst sectionPositions=sectionBounds.map(([lo,hi],i)=>settings.sectionPosition?clamp(settings.sectionPosition[i],lo,hi):(lo+hi)/2);\nconst section={enabled:false,axis:0,position:sectionPositions[0],side:-1,scope:\'all\',cap:true};\nfunction sectionApplies(j){return section.enabled&&(section.scope===\'all\'||section.scope===String(j))}\n// Small offset toward retained half-space avoids ambiguous coplanar faces.\nfunction planeFor(j,off){return section.position+section.side*1e-8-off[j][section.axis]}\nfunction cutDistance(v,plane){return section.side*(v[section.axis]-plane)}\nfunction intersection(a,b,da,db,plane){const r=da/(da-db);const v=a.map((x,i)=>x+r*(b[i]-x));v[section.axis]=plane;return v;}\nfunction clipPolygon(poly,plane){const kept=[],cuts=[];for(let i=0;i<poly.length;i++){const a=poly[i],b=poly[(i+1)%poly.length],da=cutDistance(a,plane),db=cutDistance(b,plane);if(da>=0)kept.push(a);if((da>=0)!==(db>=0)){const q=intersection(a,b,da,db,plane);kept.push(q);cuts.push(q);}}return {kept,cuts};}\nfunction sectionControls(){const a=section.axis,[lo,hi]=sectionBounds[a];for(const id of [\'sectionSlider\',\'sectionPosition\']){const el=$(id);el.min=lo;el.max=hi;el.value=section.position;} $(\'sectionMin\').textContent=+lo.toFixed(3)+\' mm\';$(\'sectionMax\').textContent=+hi.toFixed(3)+\' mm\';$(\'sectionSettings\').hidden=!section.enabled;$(\'sectionStatus\').hidden=!section.enabled;$(\'sectionStatus\').textContent=\'Section · \'+\'XYZ\'[a]+\' \'+(section.side===-1?\'≤\':\'≥\')+\' \'+(+section.position.toFixed(6))+\' mm · \'+(section.scope===\'all\'?\'All components\':model[Number(section.scope)].name);}\nfunction setSectionPosition(v){if(!Number.isFinite(v))return;const [lo,hi]=sectionBounds[section.axis];section.position=Math.round(clamp(v,lo,hi)*1e6)/1e6;sectionPositions[section.axis]=section.position;sectionControls();render();}\n$(\'sectionEnabled\').checked=false;$(\'sectionAxis\').value=\'0\';$(\'sectionSide\').value=\'-1\';$(\'sectionScope\').value=\'all\';$(\'sectionCap\').checked=true;\n$(\'sectionEnabled\').onchange=e=>{section.enabled=e.target.checked;sectionControls();render();};\n$(\'sectionAxis\').onchange=e=>{section.axis=Number(e.target.value);setSectionPosition(sectionPositions[section.axis]);};\n$(\'sectionSlider\').oninput=e=>setSectionPosition(Number(e.target.value));\n$(\'sectionPosition\').onchange=e=>{if(e.target.value.trim()!==\'\')setSectionPosition(Number(e.target.value));else sectionControls();};\n$(\'sectionCenter\').onclick=()=>setSectionPosition(0);\n$(\'sectionSide\').onchange=e=>{section.side=Number(e.target.value);sectionControls();render();};\n$(\'sectionFlip\').onclick=()=>{section.side=-section.side;$(\'sectionSide\').value=String(section.side);sectionControls();render();};\n$(\'sectionScope\').onchange=e=>{section.scope=e.target.value;sectionControls();render();};\n$(\'sectionCap\').onchange=e=>{section.cap=e.target.checked;render();};\n$(\'sectionNormal\').onclick=()=>{mode=\'custom\';const sign=-section.side;if(section.axis===0){az=sign>0?0:Math.PI;el=0;}else if(section.axis===1){az=sign>0?Math.PI/2:-Math.PI/2;el=0;}else{az=-Math.PI/2;el=sign*(Math.PI/2-.000001);}fit(true);render();};\nsectionControls();\nfunction axes(){let eye=[Math.cos(el)*Math.cos(az),Math.cos(el)*Math.sin(az),Math.sin(el)],right=unit(cross([0,0,1],eye)),up=cross(eye,right);return {eye,right,up}}\nfunction offsets(){return model.map(p=>mul(p.delta,p.order?clamp(t-p.order+1,0,1):0));}\nfunction fit(all=true,only=-1){const {eye,right,up}=axes();let mins=[Infinity,Infinity,Infinity],maxs=[-Infinity,-Infinity,-Infinity];const off=offsets();for(let j=0;j<model.length;j++){let p=model[j];if((only>=0&&j!==only)||(!p.show&&only<0))continue;let shifts=all?[[0,0,0],p.delta]:[off[j]];for(let s of shifts)for(let k=0;k<p.vertices.length;k+=3){let v=add(p.vertices.slice(k,k+3),s),d=[dot(v,right),dot(v,up),dot(v,eye)];for(let m=0;m<3;m++){mins[m]=Math.min(mins[m],d[m]);maxs[m]=Math.max(maxs[m],d[m]);}}}if(!Number.isFinite(mins[0]))return;let mids=mins.map((x,i)=>(x+maxs[i])/2);target=add(add(mul(right,mids[0]),mul(up,mids[1])),mul(eye,mids[2]));half=Math.max((maxs[1]-mins[1])/2,(maxs[0]-mins[0])/2/(width/height)) * 1.17;half=Math.max(1e-8,half)}\nfunction focus(){if(mode===\'focus\'&&focusIndex>=0){const p=model[focusIndex];target=add(p.center,offsets()[focusIndex]);}}\n// Software rasterizer: orthographic projection and per-pixel z-buffer.\n// Transparent component faces are composited back-to-front per pixel (up to 8 layers).\nconst LAYERS=8;\nlet raster=null;\nfunction makeRaster(w,h){\n const size=w*h, image=ctx.createImageData(w,h);\n return {w,h,size,image,depth:new Float64Array(size),count:new Uint8Array(size),tz:new Float64Array(size*LAYERS),tc:new Uint32Array(size*LAYERS),ta:new Float32Array(size*LAYERS)};\n}\nfunction renderCanvas(eye,right,up,off,w,h){\n if(!raster||raster.w!==w||raster.h!==h)raster=makeRaster(w,h);\n const {image,depth,count,tz,tc,ta,size}=raster, data=image.data;\n const scale=h/(2*half), light=unit(add(add(mul(eye,.85),mul(up,.45)),mul(right,-.25)));\n depth.fill(-Infinity);count.fill(0);\n for(let k=0;k<data.length;k+=4){data[k]=247;data[k+1]=249;data[k+2]=252;data[k+3]=255;}\n function project(x,y,z,j){let d=off[j],px=x+d[0]-target[0],py=y+d[1]-target[1],pz=z+d[2]-target[2];return [w/2+(px*right[0]+py*right[1]+pz*right[2])*scale,h/2-(px*up[0]+py*up[1]+pz*up[2])*scale,px*eye[0]+py*eye[1]+pz*eye[2]];}\n function rgb(p,k){let n=p.normals.slice(k,k+3);if(dot(n,eye)<0)n=mul(n,-1);const shade=.46+.53*Math.max(0,dot(n,light));return (p.faceColors[k/9]||p.color).map(v=>Math.round(Math.min(1,v*shade)*255));}\n function blend(i,r,g,b,a){let k=i*4;data[k]+=(r-data[k])*a;data[k+1]+=(g-data[k+1])*a;data[k+2]+=(b-data[k+2])*a;}\n function fragment(i,z,col,packed,opacity){\n    if(z<depth[i]-1e-6)return;\n    if(opacity>=1){depth[i]=z;let q=i*4;data[q]=col[0];data[q+1]=col[1];data[q+2]=col[2];}\n    else{\n     // Keep the nearest layers sorted by decreasing depth. Merge coincident\n     // fragments on shared CAD triangle boundaries, avoiding double opacity.\n     const base=i*LAYERS,n=count[i];let pos=0;\n     while(pos<n&&tz[base+pos]>z+1e-6)pos++;\n     if(pos<n&&Math.abs(tz[base+pos]-z)<=1e-6)return;\n     if(pos>=LAYERS)return;\n     for(let q=Math.min(n,LAYERS-1);q>pos;q--){tz[base+q]=tz[base+q-1];tc[base+q]=tc[base+q-1];ta[base+q]=ta[base+q-1];}\n     tz[base+pos]=z;tc[base+pos]=packed;ta[base+pos]=opacity;count[i]=Math.min(n+1,LAYERS);\n    }\n }\n function triangle(a,b,c,col,opacity){\n  const ax=a[0],ay=a[1],az=a[2],ux=b[0]-ax,uy=b[1]-ay,vx=c[0]-ax,vy=c[1]-ay,det=ux*vy-uy*vx;\n  if(Math.abs(det)<1e-10)return;\n  const minx=Math.max(0,Math.ceil(Math.min(ax,b[0],c[0])-.5)),maxx=Math.min(w-1,Math.floor(Math.max(ax,b[0],c[0])-.5));\n  const miny=Math.max(0,Math.ceil(Math.min(ay,b[1],c[1])-.5)),maxy=Math.min(h-1,Math.floor(Math.max(ay,b[1],c[1])-.5));\n  if(minx>maxx||miny>maxy)return;\n  const du=vy/det,dv=-uy/det,duy=-vx/det,dvy=ux/det,dz1=b[2]-az,dz2=c[2]-az;\n  const packed=(col[0]<<16)|(col[1]<<8)|col[2], eps=1e-7;\n  for(let y=miny;y<=maxy;y++){\n   let u=(minx+.5-ax)*du+(y+.5-ay)*duy,v=(minx+.5-ax)*dv+(y+.5-ay)*dvy;\n   for(let x=minx,i=y*w+minx;x<=maxx;x++,i++,u+=du,v+=dv){\n    if(u< -eps||v< -eps||u+v>1+eps)continue;\n    let z=az+u*dz1+v*dz2;\n    fragment(i,z,col,packed,opacity);\n   }\n  }\n }\n const cutSegments=model.map(()=>[]);\n function point(v,j){return project(v[0],v[1],v[2],j)}\n function faces(p,j,opacity){\n  const v=p.vertices,cut=sectionApplies(j),plane=planeFor(j,off),segments=cutSegments[j];\n  for(let k=0;k<v.length;k+=9){\n   const poly=[v.slice(k,k+3),v.slice(k+3,k+6),v.slice(k+6,k+9)];\n   let clipped=poly;\n   if(cut){const result=clipPolygon(poly,plane);clipped=result.kept;if(result.cuts.length===2)segments.push(result.cuts.map(q=>point(q,j)));}\n   if(clipped.length<3)continue;\n   const a=point(clipped[0],j),col=rgb(p,k);\n   for(let q=1;q+1<clipped.length;q++)triangle(a,point(clipped[q],j),point(clipped[q+1],j),col,opacity);\n  }\n  if(cut&&section.cap)capFaces(segments,opacity);\n }\n // Intersect closed solids with plane; fill projected contours by even/odd scanline parity.\n // Depth interpolation preserves the same z-buffer as for the original surfaces.\n function capFaces(segments,opacity){\n  if(!segments.length||Math.abs(eye[section.axis])<1e-9)return;\n  const col=[224,155,78],packed=(col[0]<<16)|(col[1]<<8)|col[2];\n  let miny=Infinity,maxy=-Infinity;\n  for(const [a,b] of segments){miny=Math.min(miny,a[1],b[1]);maxy=Math.max(maxy,a[1],b[1]);}\n  for(let y=Math.max(0,Math.ceil(miny-.5));y<=Math.min(h-1,Math.floor(maxy-.5));y++){\n   const yy=y+.5,hits=[];\n   for(const [a,b] of segments){if((a[1]<=yy&&yy<b[1])||(b[1]<=yy&&yy<a[1])){const f=(yy-a[1])/(b[1]-a[1]);hits.push([a[0]+f*(b[0]-a[0]),a[2]+f*(b[2]-a[2])]);}}\n   hits.sort((a,b)=>a[0]-b[0]);\n   for(let k=0;k+1<hits.length;k+=2){const [a,b]=[hits[k],hits[k+1]],dx=b[0]-a[0];if(dx<1e-10)continue;\n    const lo=Math.max(0,Math.ceil(a[0]-.5)),hi=Math.min(w-1,Math.floor(b[0]-.5)),dz=(b[1]-a[1])/dx;\n    for(let x=lo,i=y*w+lo;x<=hi;x++,i++)fragment(i,a[1]+(x+.5-a[0])*dz,col,packed,opacity);\n   }\n  }\n }\n function drawEdge(a,b,tol,alpha,col){\n   let dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2],lo=0,hi=1;\n   for(let [p0,q] of [[-dx,a[0]],[dx,w-1-a[0]],[-dy,a[1]],[dy,h-1-a[1]]]){if(Math.abs(p0)<1e-12){if(q<0){lo=1;hi=0;break;}}else{let r=q/p0;if(p0<0)lo=Math.max(lo,r);else hi=Math.min(hi,r);}}\n   if(lo>hi)return;let steps=Math.max(1,Math.ceil(Math.max(Math.abs(dx),Math.abs(dy))*(hi-lo))),prev=-1;\n   for(let n=0;n<=steps;n++){let f=lo+(hi-lo)*n/steps,x=Math.round(a[0]+dx*f),y=Math.round(a[1]+dy*f),z=a[2]+dz*f;if(x<0||x>=w||y<0||y>=h)continue;let i=y*w+x;if(i===prev)continue;prev=i;if(z+tol<depth[i])continue;blend(i,...col,alpha);}\n }\n function edges(p,j,opacity){\n  if(!$(\'edges\').checked)return;\n  const v=p.edges,tol=1.15/scale,alpha=opacity<1?Math.min(.6,opacity*.9):.68,cut=sectionApplies(j),plane=planeFor(j,off);\n  for(let k=0;k<v.length;k+=6){let a=v.slice(k,k+3),b=v.slice(k+3,k+6);\n   if(cut){const da=cutDistance(a,plane),db=cutDistance(b,plane);if(da<0&&db<0)continue;if((da>=0)!==(db>=0)){const q=intersection(a,b,da,db,plane);if(da<0)a=q;else b=q;}}\n   drawEdge(point(a,j),point(b,j),tol,alpha,[34,49,65]);\n  }\n  if(cut)for(const [a,b] of cutSegments[j])drawEdge(a,b,tol,opacity<1?Math.min(.8,opacity*1.6):.85,[123,72,23]);\n }\n // Opaque components: true hidden-surface removal, independent of face order.\n for(let j=0;j<model.length;j++)if(model[j].show&&model[j].opacity>=1)faces(model[j],j,1);\n for(let j=0;j<model.length;j++)if(model[j].show&&model[j].opacity>=1)edges(model[j],j,1);\n for(let j=0;j<model.length;j++)if(model[j].show&&model[j].opacity>0&&model[j].opacity<1)faces(model[j],j,model[j].opacity);\n for(let i=0;i<size;i++){let base=i*LAYERS;for(let j=count[i]-1;j>=0;j--){let c=tc[base+j];blend(i,c>>16&255,c>>8&255,c&255,ta[base+j]);}}\n for(let j=0;j<model.length;j++)if(model[j].show&&model[j].opacity>0&&model[j].opacity<1)edges(model[j],j,model[j].opacity);\n ctx.putImageData(image,0,0);\n}\nfunction render(){const rect=canvas.getBoundingClientRect();if(rect.width<1||rect.height<1)return;\n // Limit raster size for responsive CPU rendering on high-DPI displays.\n const dpr=Math.min(window.devicePixelRatio||1,1.5,Math.sqrt(1000000/(rect.width*rect.height))),w=Math.max(1,Math.round(rect.width*dpr)),h=Math.max(1,Math.round(rect.height*dpr));\n if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;width=w;height=h;if(mode===\'overview\')fit(true);else if(mode===\'focus\')fit(false,focusIndex);}focus();const {eye,right,up}=axes(),off=offsets();renderCanvas(eye,right,up,off,w,h);\nconst colors=[\'#c84642\',\'#308653\',\'#3563be\'];$(\'axis\').innerHTML=[0,1,2].map(j=>{let v=[0,0,0];v[j]=1;let x=40+dot(v,right)*28,y=45-dot(v,up)*28;return `<line x1="40" y1="45" x2="${x}" y2="${y}" stroke="${colors[j]}" stroke-width="2"/><circle cx="${x}" cy="${y}" r="2.5" fill="${colors[j]}"/><text x="${x+(x<40?-10:5)}" y="${y+(y<45?-3:10)}" fill="${colors[j]}" font-size="11" font-weight="bold">${\'XYZ\'[j]}</text>`}).join(\'\')+\'<circle cx="40" cy="45" r="3" fill="#536779"/>\';\nlet mmPerPx=2*half/rect.height,goal=90*mmPerPx,pow=10**Math.floor(Math.log10(goal)),nice=[1,2,5,10].map(v=>v*pow).sort((a,b)=>Math.abs(a-goal)-Math.abs(b-goal))[0];$(\'scaleLine\').style.width=(nice/mmPerPx)+\'px\';$(\'scaleText\').textContent=nice>=1?`${+nice.toPrecision(4)} mm`:`${+(1000*nice).toPrecision(4)} µm`;\n}\nfunction vecText(d){return \'(\'+d.map(x=>+x.toPrecision(6)).join(\', \')+\') mm\';}\nfunction update(){const o=offsets();$(\'scrub\').value=t;const ep=.00001;let l,s;if(t<ep){l=\'Assembled\';s=\'All parts in original CAD positions\'}else if(t>=stages-ep){l=\'Disassembled\';s=\'End of configured sequence\'}else{let n=Math.floor(t+ep)+1;let names=model.filter(p=>p.order===n).map(p=>p.name).join(\', \');l=(playing<0?\'Assembling: \':\'Disassembling: \')+names;s=\'Disassembly stage \'+n+\' / \'+stages;}$(\'stateLabel\').textContent=l;$(\'stateSub\').textContent=s;$(\'stepText\').textContent=`${t.toFixed(2)} / ${stages}`;for(let j=0;j<model.length;j++)$(`shift${j}`).textContent=model[j].order?vecText(o[j]):\'Fixed\';$(\'assemble\').disabled=t<=ep&&!playing;$(\'disassemble\').disabled=t>=stages-ep&&!playing;$(\'pause\').disabled=!playing;$(\'prev\').disabled=t<=ep;$(\'next\').disabled=t>=stages-ep;render()}\nfunction stop(){playing=0;last=0;if(raf){cancelAnimationFrame(raf);raf=0;}}\nfunction jump(v){stop();t=clamp(v,0,stages);update()}\nfunction play(d){if((d>0&&t>=stages)||(d<0&&t<=0))return;playing=d;last=0;update();if(!raf)raf=requestAnimationFrame(frame)}\nlet raf=0;function frame(ms){raf=0;if(!playing){last=0;return}if(last){t=clamp(t+playing*Math.min(ms-last,100)*Number($(\'speed\').value)/3400,0,stages)}last=ms;if(t<=0&&playing<0||t>=stages&&playing>0)stop();update();if(playing&&!raf)raf=requestAnimationFrame(frame)}\n$(\'scrub\').oninput=e=>jump(Number(e.target.value));$(\'assemble\').onclick=()=>{stop();play(-1)};$(\'disassemble\').onclick=()=>{stop();play(1)};$(\'pause\').onclick=()=>{stop();update()};$(\'prev\').onclick=()=>jump(Math.ceil(t-1e-6)-1);$(\'next\').onclick=()=>jump(Math.floor(t+1e-6)+1);$(\'reset\').onclick=()=>{jump(0);setView(\'overview\')};$(\'edges\').onchange=render;\nfunction setView(m){mode=\'overview\';az=-.48;el=.30;if(m===\'front\'){az=0;el=0}else if(m===\'side\'){az=Math.PI/2;el=0}else if(m===\'back\'){az=Math.PI;el=0}else if(m===\'bottom\'){az=0;el=-Math.PI/2+.0001}else if(m===\'top\'){az=0;el=Math.PI/2-.0001}fit(true);render()}\nfor(let id of [\'overview\',\'front\',\'side\',\'back\',\'top\',\'bottom\'])$(id).onclick=()=>setView(id);\nfor(let j=0;j<model.length;j++){const p=model[j],row=document.createElement(\'div\');row.className=\'component\';const originalColor=p.color.slice(),originalFaces=p.faceColors;const sw=document.createElement(\'input\');sw.type=\'color\';sw.className=\'swatch\';sw.id=\'color\'+j;sw.title=\'Color of \'+p.name;sw.setAttribute(\'aria-label\',\'Color of \'+p.name);sw.autocomplete=\'off\';const asHex=c=>\'#\'+c.map(v=>Math.round(v*255).toString(16).padStart(2,\'0\')).join(\'\');sw.value=asHex(p.color);const resetColor=document.createElement(\'button\');resetColor.type=\'button\';resetColor.className=\'color-reset\';resetColor.id=\'resetColor\'+j;resetColor.textContent=\'Reset color\';resetColor.setAttribute(\'aria-label\',\'Reset color of \'+p.name);resetColor.disabled=true;const recolor=()=>{const h=sw.value;p.color=[1,3,5].map(i=>parseInt(h.slice(i,i+2),16)/255);p.faceColors=[];resetColor.disabled=false;render()};sw.oninput=recolor;sw.onchange=recolor;resetColor.onclick=()=>{p.color=originalColor.slice();p.faceColors=originalFaces;sw.value=asHex(p.color);resetColor.disabled=true;render()};const label=document.createElement(\'label\');label.htmlFor=\'part\'+j;label.textContent=p.name;const small=document.createElement(\'small\');small.id=\'shift\'+j;label.append(small);const box=document.createElement(\'input\');box.id=\'part\'+j;box.type=\'checkbox\';box.checked=true;box.setAttribute(\'aria-label\',\'Show \'+p.name);row.append(sw,label,box);const opacity=document.createElement(\'input\');opacity.type=\'range\';opacity.min=\'0\';opacity.max=\'1\';opacity.step=\'.05\';opacity.value=p.opacity;opacity.title=\'Opacity of \'+p.name;opacity.setAttribute(\'aria-label\',\'Opacity of \'+p.name);opacity.style.gridColumn=\'2 / 4\';const opacityLabel=document.createElement(\'small\');opacityLabel.style.gridColumn=\'2 / 4\';opacityLabel.textContent=\'Opacity \'+Math.round(p.opacity*100)+\'%\';row.append(opacityLabel,opacity,resetColor);$(\'partList\').append(row);box.onchange=()=>{p.show=box.checked;render()};opacity.oninput=()=>{p.opacity=Number(opacity.value);opacityLabel.textContent=\'Opacity \'+Math.round(p.opacity*100)+\'%\';render()};for(const id of [\'sectionScope\',\'focusPart\']){const opt=document.createElement(\'option\');opt.value=String(j);opt.textContent=p.name;$(id).append(opt)}}\n$(\'focusButton\').onclick=()=>{focusIndex=Number($(\'focusPart\').value);mode=\'focus\';fit(false,focusIndex);focus();render()};\nfor(const p of [...model].sort((a,b)=>(a.order||Infinity)-(b.order||Infinity))){const el=document.createElement(\'p\');el.className=\'path\';el.textContent=p.order?`${p.order} · ${p.name}: Δ = ${vecText(p.delta)}`:`Fixed · ${p.name}`;$(\'pathList\').append(el)}\n$(\'pathNote\').textContent=settings.note||\'Disassembly order shown; assemble in reverse. Paths are user-defined and have not been checked for collisions.\';\nlet drag=null;canvas.addEventListener(\'pointerdown\',e=>{canvas.setPointerCapture(e.pointerId);drag={x:e.clientX,y:e.clientY,pan:e.shiftKey||e.button!==0};});canvas.addEventListener(\'pointermove\',e=>{if(!drag)return;let dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;if(drag.pan){const {right,up}=axes(),f=2*half/canvas.getBoundingClientRect().height;target=add(target,add(mul(right,-dx*f),mul(up,dy*f)));mode=\'custom\'}else{az-=dx*.008;el=clamp(el+dy*.008,-Math.PI/2+.0001,Math.PI/2-.0001);if(mode!==\'focus\')mode=\'custom\'}render()});for(let e of [\'pointerup\',\'pointercancel\',\'lostpointercapture\'])canvas.addEventListener(e,()=>drag=null);canvas.addEventListener(\'contextmenu\',e=>e.preventDefault());canvas.addEventListener(\'wheel\',e=>{e.preventDefault();half=clamp(half*Math.exp(e.deltaY*.0012),Math.max(1e-9,settings.span*1e-8),Math.max(1,settings.span*1e4));render()},{passive:false});\nif(typeof ResizeObserver===\'function\')new ResizeObserver(render).observe(canvas);else window.addEventListener(\'resize\',render);setView(\'overview\');update();\n</script></body></html>\n'
+
+def get_webgl_exporter():
+    """Use the registered BIM exporter in FreeCAD 1.1; allow legacy Arch layouts."""
+    try:
+        return importlib.import_module('importers.importWebGL')
+    except ModuleNotFoundError as exc:
+        # Do not mask an actual missing dependency inside the exporter.
+        if exc.name not in ('importers', 'importers.importWebGL'):
+            raise
+    return importlib.import_module('importWebGL')
+
+
+def run_freecad():
+    import FreeCAD as App
+    import FreeCADGui as Gui
+    try:
+        from PySide import QtCore, QtGui, QtWidgets
+    except ImportError:
+        from PySide import QtCore, QtGui
+        QtWidgets = QtGui
+    Q=QtWidgets
+    parent=Gui.getMainWindow()
+    doc=App.ActiveDocument
+    if doc is None:
+        Q.QMessageBox.warning(parent,'Assembly Animation Exporter','Open an A2plus assembly first.');return
+    def usable(o):
+        return hasattr(o,'Shape') and not o.Shape.isNull() and bool(o.Shape.Faces)
+    a2p=[o for o in doc.Objects if getattr(o,'objectType','')=='a2pPart' and usable(o)]
+    selected=[o for o in Gui.Selection.getSelection() if o.Document==doc and usable(o)]
+    # Selected A2plus objects restrict export; otherwise use all visible A2plus parts.
+    objects=([o for o in selected if o in a2p] or [o for o in a2p if o.ViewObject.Visibility]) if a2p else selected
+    if not objects:
+        Q.QMessageBox.warning(parent,'Assembly Animation Exporter','No visible A2plus parts. For another workbench, select individual solid objects in the tree.');return
+    if any(not o.ViewObject.Visibility for o in objects):
+        Q.QMessageBox.warning(parent,'Assembly Animation Exporter','Selected components must be visible. Show them and run the macro again.');return
+    try:
+        importWebGL = get_webgl_exporter()
+    except ImportError as exc:
+        Q.QMessageBox.critical(parent,'Assembly Animation Exporter','FreeCAD WebGL exporter unavailable: '+str(exc));return
+    dialog=Q.QDialog(parent);dialog.setWindowTitle('Assembly Animation Exporter '+VERSION);dialog.resize(1140,610)
+    layout=Q.QVBoxLayout(dialog)
+    title=Q.QLineEdit(doc.Label);layout.addWidget(Q.QLabel('Document title'));layout.addWidget(title)
+    info=Q.QLabel('Enter DISASSEMBLY order and final translation in global CAD axes (mm). Order 0 = stationary; 1 = removed first. Equal orders move simultaneously. Assembly runs in reverse. Choose a color for any component, or retain its CAD face colors. The original CAD model is not changed.');info.setWordWrap(True);layout.addWidget(info)
+    table=Q.QTableWidget(len(objects),7);table.setHorizontalHeaderLabels(['Component','A2plus fixed','Order','ΔX (mm)','ΔY (mm)','ΔZ (mm)','Export color']);layout.addWidget(table)
+    table.setColumnWidth(6,178)
+    table.verticalHeader().setDefaultSectionSize(34)
+    try: table.horizontalHeader().setSectionResizeMode(0,Q.QHeaderView.Stretch)
+    except AttributeError: table.horizontalHeader().setResizeMode(0,Q.QHeaderView.Stretch)
+    # None = use the native export (retains per-face colors). An RGB override
+    # belongs to this export only; never modify the FreeCAD ViewObject.
+    color_values=[None for o in objects]
+    color_buttons=[]
+    reset_buttons=[]
+    def cad_color(o):
+        try:
+            rgb=o.ViewObject.ShapeColor
+            return [float(rgb[i]) for i in range(3)]
+        except (AttributeError,TypeError,IndexError,ValueError):
+            return [0.8,0.8,0.8]
+    def normalize_color(value):
+        if value is None: return None
+        if not isinstance(value,(list,tuple)) or len(value)!=3 or any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or not 0<=v<=1 for v in value):
+            raise ValueError('Color must contain three RGB values from 0 to 1.')
+        return [float(v) for v in value]
+    def update_color(i):
+        color=color_values[i]
+        rgb=color if color is not None else cad_color(objects[i])
+        qcolor=QtGui.QColor.fromRgbF(*rgb)
+        hexcolor=qcolor.name()
+        ink='#ffffff' if .2126*rgb[0]+.7152*rgb[1]+.0722*rgb[2]<.45 else '#172637'
+        b=color_buttons[i]
+        b.setText(hexcolor.upper() if color is not None else 'CAD colors')
+        b.setStyleSheet('QPushButton { background-color: %s; color: %s; border: 1px solid #9aa8b6; border-radius: 4px; padding: 3px; }'%(hexcolor,ink))
+        b.setToolTip('Choose a uniform export color. CAD colors preserves original face colors.')
+        reset_buttons[i].setEnabled(color is not None)
+    def choose_color(i):
+        rgb=color_values[i] if color_values[i] is not None else cad_color(objects[i])
+        chosen=Q.QColorDialog.getColor(QtGui.QColor.fromRgbF(*rgb),dialog,'Export color: '+objects[i].Label)
+        if chosen.isValid():
+            color_values[i]=[chosen.redF(),chosen.greenF(),chosen.blueF()]
+            update_color(i)
+    def reset_color(i):
+        color_values[i]=None
+        update_color(i)
+    cells=[]
+    for i,o in enumerate(objects):
+        name=Q.QTableWidgetItem(o.Label+'  ['+o.Name+']');name.setFlags(name.flags() & ~QtCore.Qt.ItemIsEditable);table.setItem(i,0,name)
+        fixed=Q.QTableWidgetItem('Yes' if getattr(o,'fixedPosition',False) else 'No');fixed.setFlags(fixed.flags() & ~QtCore.Qt.ItemIsEditable);table.setItem(i,1,fixed)
+        order=Q.QSpinBox();order.setRange(0,len(objects));table.setCellWidget(i,2,order)
+        delta=[]
+        for k in range(3):
+            v=Q.QDoubleSpinBox();v.setDecimals(9);v.setRange(-1e9,1e9);v.setSingleStep(1);table.setCellWidget(i,k+3,v);delta.append(v)
+        cells.append((order,delta))
+        color_cell=Q.QWidget();color_layout=Q.QHBoxLayout(color_cell);color_layout.setContentsMargins(2,1,2,1);color_layout.setSpacing(4)
+        color_button=Q.QPushButton();color_button.setMinimumWidth(88);color_button.setToolTip('Choose export color')
+        reset_button=Q.QPushButton('CAD');reset_button.setToolTip('Restore original CAD colors');reset_button.setMaximumWidth(50)
+        color_layout.addWidget(color_button,1);color_layout.addWidget(reset_button)
+        table.setCellWidget(i,6,color_cell)
+        color_buttons.append(color_button);reset_buttons.append(reset_button)
+        color_button.clicked.connect(lambda checked=False,i=i:choose_color(i))
+        reset_button.clicked.connect(lambda checked=False,i=i:reset_color(i))
+        update_color(i)
+    check=Q.QCheckBox('Check solid intersections along the proposed paths (sampled, not continuous)');check.setChecked(True);layout.addWidget(check)
+    row=Q.QHBoxLayout();row.addWidget(Q.QLabel('Samples per stage:'));samples=Q.QSpinBox();samples.setRange(2,1001);samples.setValue(41);row.addWidget(samples);row.addStretch();layout.addLayout(row)
+    status=Q.QLabel('Ready. Set the order and translations, or load a saved JSON configuration.');status.setWordWrap(True);layout.addWidget(status)
+    buttons=Q.QHBoxLayout();layout.addLayout(buttons)
+    load=Q.QPushButton('Load settings');save=Q.QPushButton('Save settings');preview=Q.QPushButton('Export & open HTML');close=Q.QPushButton('Close')
+    for b in (load,save,preview,close):buttons.addWidget(b)
+    close.clicked.connect(dialog.reject)
+    base=Path(doc.FileName).parent if doc.FileName else Path.home()
+    stem=Path(doc.FileName).stem if doc.FileName else doc.Name
+    loaded = {}
+    def config():
+        rows = {r['id']:r for r in loaded.get('parts', [])}
+        cfg={'version':1,'title':title.text(),'parts':[]}
+        for i,(o,(order,ds)) in enumerate(zip(objects,cells)):
+            previous=rows.get(o.Name,{})
+            r={'id':o.Name,'name':previous.get('name',o.Label),'order':order.value(),'delta':[v.value() for v in ds]}
+            if color_values[i] is not None:r['color']=list(color_values[i])
+            if 'opacity' in previous:r['opacity']=previous['opacity']
+            cfg['parts'].append(r)
+        if 'sectionPosition' in loaded:cfg['sectionPosition']=loaded['sectionPosition']
+        return cfg
+    def message(exc): Q.QMessageBox.critical(dialog,'Export error',str(exc))
+    def on_save():
+        try:
+            path,_=Q.QFileDialog.getSaveFileName(dialog,'Save settings',str(base/(stem+'_assembly.json')),'JSON (*.json)')
+            if path: Path(path).write_text(json.dumps(config(),indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
+        except Exception as exc: message(exc)
+    def on_load():
+        try:
+            path,_=Q.QFileDialog.getOpenFileName(dialog,'Load settings',str(base),'JSON (*.json)')
+            if not path:return
+            cfg=json.loads(Path(path).read_text(encoding='utf-8-sig'));rows={r['id']:r for r in cfg['parts']}
+            if cfg.get('version')!=1 or set(rows)!={o.Name for o in objects}:raise ValueError('Settings do not match the current selected component identifiers.')
+            new_colors=[normalize_color(rows[o.Name].get('color')) for o in objects]
+            for i,(o,(order,ds)) in enumerate(zip(objects,cells)):
+                r=rows[o.Name];order.setValue(r['order'])
+                for d,v in zip(ds,r['delta']):d.setValue(v)
+                color_values[i]=new_colors[i];update_color(i)
+            loaded.clear();loaded.update(cfg)
+            title.setText(cfg.get('title',doc.Label));status.setText('Settings loaded. Review the paths before exporting.')
+        except Exception as exc:message(exc)
+    def on_export():
+        dst,_=Q.QFileDialog.getSaveFileName(dialog,'Save standalone HTML',str(base/(stem+'_disassembly_section.html')),'HTML (*.html)')
+        if not dst:return
+        if not dst.lower().endswith('.html'):dst+='.html'
+        cfg=config()
+        for b in (load,save,preview,close):b.setEnabled(False)
+        try:
+            status.setText('Extracting geometry using the native FreeCAD WebGL exporter...');Q.QApplication.processEvents()
+            parts=[]
+            with tempfile.TemporaryDirectory(prefix='freecad_assembly_') as tmp:
+                for i,o in enumerate(objects):
+                    file=Path(tmp)/('part%d.html'%i)
+                    success=importWebGL.export([o],str(file))
+                    # Newer exporters return bool; older ones may return None.
+                    if success is False or not file.is_file():
+                        raise ValueError('Native FreeCAD export failed for '+o.Name+'. Check the FreeCAD Report view.')
+                    extracted=read_export(file)
+                    if len(extracted)!=1:raise ValueError('Expected one exported mesh for '+o.Name+'; got '+str(len(extracted))+'. Select individual A2plus components.')
+                    p=extracted[0];p['id']=o.Name;p['name']=o.Label;parts.append(p)
+            model=prepare(parts,cfg);note=None
+            if check.isChecked():
+                # Native BREP solids in original placements. Use translated copies only.
+                shapes=[o.Shape.copy() for o in objects]
+                if any(not s.Solids or not s.isValid() for s in shapes):raise ValueError('Collision checking requires valid solid shapes. Fix the shapes or disable this optional check.')
+                n=samples.value();stages=max(p['order'] for p in model);count=0
+                status.setText('Checking solid intersections in sampled configurations...');Q.QApplication.processEvents()
+                if not stages:times=[0.0]
+                else:times=[k/(n-1)+stage for stage in range(stages) for k in range(n)]
+                for t in times:
+                    moved=[]
+                    for p,s in zip(model,shapes):
+                        f=max(0,min(1,t-p['order']+1)) if p['order'] else 0
+                        c=s.copy();c.translate(App.Vector(*(f*x for x in p['delta'])));moved.append(c)
+                    for i,a in enumerate(moved):
+                        for j in range(i+1,len(moved)):
+                            b=moved[j];aa=a.BoundBox;bb=b.BoundBox
+                            if any(getattr(aa,k+'Max')<=getattr(bb,k+'Min') or getattr(bb,k+'Max')<=getattr(aa,k+'Min') for k in 'XYZ'):continue
+                            vol=a.common(b).Volume;tol=max(1e-18,1e-10*min(a.Volume,b.Volume))
+                            if vol>tol:raise ValueError('Overlap at stage position %.6g: %s / %s (%.9g mm³). Adjust the trajectory, or disable collision checking for illustration only.'%(t,model[i]['name'],model[j]['name'],vol))
+                    count+=1
+                    if count%10==0:status.setText('Checking configuration %d / %d...'%(count,len(times)));Q.QApplication.processEvents()
+                note='No volume overlap above max(1e-18 mm³, 1e-10 × smaller part volume) in %d sampled configurations. This is not continuous collision detection; check clearances and assembly feasibility.'%count
+            write_viewer(parts,cfg,dst,Path(doc.FileName).name if doc.FileName else doc.Name,note)
+            status.setText('Created '+dst);webbrowser.open(Path(dst).resolve().as_uri())
+            Q.QMessageBox.information(dialog,'Export complete','Standalone HTML created.\n'+dst+'\n\n'+(note or 'Paths not checked for collisions.'))
+        except Exception as exc:message(exc);status.setText('Export stopped; see error message.')
+        finally:
+            for b in (load,save,preview,close):b.setEnabled(True)
+    load.clicked.connect(on_load);save.clicked.connect(on_save);preview.clicked.connect(on_export)
+    if hasattr(dialog,'exec'):dialog.exec()
+    else:dialog.exec_()
+
+run_freecad()
