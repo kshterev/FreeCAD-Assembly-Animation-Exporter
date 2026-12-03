@@ -1,0 +1,6 @@
+Independent OpenCASCADE geometry validation via CadQuery (not FreeCAD).
+All seven shapes valid, one solid each.
+Volumes (mm^3): Base=19479.8444, Cover=6663.16465, Insert=901.82523, Bolt1=501.14686, Bolt2=501.14686, Bolt3=501.14686, Bolt4=501.14686
+Test_valid.json: PASS; 123 sampled configurations, 168 Boolean intersections, maximum overlap 0 mm^3.
+Test_collision.json: PASS (intentional collision detected at stage position 0.025, Cover / Bolt1, overlap 13.1946891 mm^3).
+Reference HTML: Chromium, GPU/WebGL disabled, offline, loaded as page content (file:// blocked by test environment); 7 components; step 1 and 3, reset, all 3 section axes, flip and color input passed. No page errors or external HTTP(S) requests.
