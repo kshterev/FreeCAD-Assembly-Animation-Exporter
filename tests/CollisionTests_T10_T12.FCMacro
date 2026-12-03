@@ -1,0 +1,150 @@
+"""Regression tests for the collision-checking block of AssemblyAnimationExporter v1.2.
+
+FreeCAD: execute this macro and select the exporter .FCMacro file when prompted.
+Standalone: python CollisionTests_T10_T12.FCMacro /path/to/AssemblyAnimationExporter.FCMacro
+Standalone requires CadQuery; native FreeCAD mode uses Part and needs no additional packages.
+The original exporter is parsed as text, not executed. Only the collision-checking block runs.
+"""
+import ast
+import hashlib
+import math
+import re
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+try:
+    import FreeCAD as native
+    import Part
+    IS_FREECAD = True
+except ImportError:
+    IS_FREECAD = False
+    import cadquery as cq
+    import OCP
+
+class Sink:
+    def setText(self, *args):
+        pass
+
+class Control:
+    def __init__(self, value):
+        self._value = value
+    def value(self):
+        return self._value
+
+class CQShape:
+    """FreeCAD-like API for the same collision block, backed by CadQuery/OpenCASCADE."""
+    def __init__(self, s):
+        self.s = s
+    def copy(self):
+        return CQShape(self.s.copy())
+    def translate(self, v):
+        self.s = self.s.translate(v)
+    @property
+    def Solids(self):
+        return self.s.Solids()
+    def isValid(self):
+        return self.s.isValid()
+    @property
+    def Volume(self):
+        return self.s.Volume()
+    @property
+    def BoundBox(self):
+        b = self.s.BoundingBox()
+        return SimpleNamespace(**{axis+kind: getattr(b,axis.lower()+kind.lower()) for axis in 'XYZ' for kind in ('Min','Max')})
+    def common(self, other):
+        return CQShape(self.s.intersect(other.s))
+
+if IS_FREECAD:
+    App = native
+    backend = 'Native FreeCAD '+'.'.join(native.Version()[:3])+'; OCC '+str(getattr(Part,'OCC_VERSION','unknown'))
+    def box(l,w,h,x=0,y=0,z=0):
+        return Part.makeBox(l,w,h,native.Vector(x,y,z))
+    def rotated(s):
+        c=s.copy();c.rotate(native.Vector(0,0,0),native.Vector(0,0,1),45);return c
+else:
+    App = SimpleNamespace(Vector=cq.Vector)
+    backend = 'CadQuery '+cq.__version__+'; OCP '+OCP.__version__+' (adapter; not native FreeCAD)'
+    def box(l,w,h,x=0,y=0,z=0):
+        return CQShape(cq.Solid.makeBox(l,w,h,cq.Vector(x,y,z)))
+    def rotated(s):
+        return CQShape(s.s.rotate(cq.Vector(0,0,0),cq.Vector(0,0,1),45))
+
+def collision_block(path):
+    src = path.read_text(encoding='utf-8-sig')
+    tree = ast.parse(src, filename=str(path))
+    candidates = [n for n in ast.walk(tree) if isinstance(n,ast.If) and ast.unparse(n.test)=='check.isChecked()' and 's.copy()' in (ast.get_source_segment(src,n) or '') and '.common(' in (ast.get_source_segment(src,n) or '')]
+    if len(candidates)!=1:
+        raise ValueError('Expected exactly one v1.2 collision-checking block; incompatible exporter.')
+    return compile(ast.Module(body=candidates[0].body,type_ignores=[]),str(path),'exec'),hashlib.sha256(path.read_bytes()).hexdigest()
+
+def run(block, shapes, delta=(0,0,0), n=41):
+    model=[dict(name='A',order=0,delta=[0,0,0]),dict(name='B',order=int(any(delta)),delta=list(delta))]
+    scope=dict(objects=[SimpleNamespace(Shape=s) for s in shapes],model=model,samples=Control(n),status=Sink(),Q=SimpleNamespace(QApplication=SimpleNamespace(processEvents=lambda:None)),App=App)
+    start=time.perf_counter()
+    try:
+        exec(block,scope)
+        return False,None,None,scope['count'],time.perf_counter()-start
+    except ValueError as exc:
+        hit=re.match(r'Overlap at stage position ([^:]+): .* \(([^ ]+) mm³\)',str(exc))
+        if hit:
+            return True,float(hit[1]),float(hit[2]),scope.get('count',0)+1,time.perf_counter()-start
+        raise
+
+def tests(path):
+    block,sha=collision_block(path)
+    lines=['AssemblyAnimationExporter collision regression tests T10–T12',backend,'Exporter: '+str(path),'SHA256: '+sha,'Units: mm, mm^3; elapsed seconds; reported overlap at first detected sample.','No CAD document or original exporter is modified.','']
+    def record(label,shapes,expected,delta=(0,0,0),n=41,extra=''):
+        hit,t,v,count,dt=run(block,shapes,delta,n)
+        result='PASS' if hit==expected else 'FAIL (missed geometric overlap)' if expected else 'FAIL (false positive)'
+        lines.append('%s | %s | expected=%s | detected=%s | t=%s | V=%s | checked=%d | %.4fs%s'%(label,result,expected,hit,('-' if t is None else '%g'%t),('-' if v is None else '%.9g'%v),count,dt,' | '+extra if extra else ''))
+        return hit
+    lines.append('T10 — touching / separated solids (no positive-volume intersection)')
+    a=box(1,1,1)
+    for name,p in [('face',(1,0,0)),('edge',(1,1,0)),('point',(1,1,1)),('gap 1e-6',(1+1e-6,0,0)),('gap 1e-9',(1+1e-9,0,0))]:
+        record('T10 '+name,[a,box(1,1,1,*p)],False)
+    record('T10 sliding along contacting face',[a,box(1,1,1,1,0,0)],False,(0,2,0),41)
+    record('T10 rotated face (overlapping AABBs)',[rotated(a),rotated(box(1,1,1,1,0,0))],False)
+    lines.append('')
+    lines.append('T11 — cube overlap depth d; analytical overlap = side^2*d')
+    for side in (1.,.01):
+        a=box(side,side,side)
+        for d in (1e-4,1e-5,1e-6,5e-7,2e-7,1e-7,5e-8,1e-8,1e-9,1e-10,1e-11):
+            b=box(side,side,side,side-d,0,0)
+            true=side**2*d;tol=max(1e-18,1e-10*side**3)
+            # This reference is geometric: all d>0 are real overlaps. The tolerance
+            # is reported separately so a deliberate cutoff is not confused with kernel loss.
+            measured=a.common(b).Volume
+            record('T11 side=%g d=%g'%(side,d),[a,b],True,extra='analytical V=%.9g, common V=%.9g, cutoff=%.9g, above cutoff=%s'%(true,measured,tol,true>tol))
+    lines.append('T11 — corner overlap of two 100 mm cubes: analytical V=d^3, cutoff=1e-4 mm^3')
+    a=box(100,100,100)
+    for d in (.1,.05,.04,.01):
+        b=box(100,100,100,100-d,100-d,100-d)
+        true=d**3; measured=a.common(b).Volume
+        record('T11 corner d=%g'%d,[a,b],True,extra='analytical V=%.9g, common V=%.9g, cutoff=0.0001, above cutoff=%s'%(true,measured,true>1e-4))
+    lines.append('')
+    lines.append('T12 — transient intersection: stationary wall x=[5.12,5.13], moving box x=[0,0.02]+10*t; y,z=[0,1].')
+    lines.append('Analytical positive-volume overlap iff 0.510<t<0.513; peak V=0.01 mm^3. Endpoints are disjoint.')
+    a=box(.01,1,1,5.12,0,0);b=box(.02,1,1)
+    for n in (2,11,41,81,101,201,335,401,501,1001):
+        expected_sample=any(.510<k/(n-1)<.513 for k in range(n))
+        record('T12 N=%d'%n,[a,b],True,(10,0,0),n,extra='step=%.9g mm; analytical sample inside overlap=%s'%(10/(n-1),expected_sample))
+    return '\n'.join(lines)+'\n'
+
+def main():
+    if IS_FREECAD:
+        from PySide import QtWidgets as Q
+        file,_=Q.QFileDialog.getOpenFileName(None,'Select AssemblyAnimationExporter v1.2 macro','','FreeCAD macro (*.FCMacro);;All files (*)')
+        if not file:return
+        path=Path(file)
+        report=tests(path)
+        native.Console.PrintMessage(report)
+        dest,_=Q.QFileDialog.getSaveFileName(None,'Save collision test report',str(path.parent/'CollisionTests_T10_T12_results.txt'),'Text (*.txt)')
+        if dest:Path(dest).write_text(report,encoding='utf-8')
+    else:
+        if len(sys.argv)!=2:raise SystemExit('Usage: python CollisionTests_T10_T12.FCMacro exporter.FCMacro')
+        print(tests(Path(sys.argv[1])),end='')
+
+if __name__=='__main__' or IS_FREECAD:
+    main()
