@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "title": "Exporter validation - intentional collision",
+  "parts": [
+    {
+      "id": "Base",
+      "name": "Housing with cavity",
+      "order": 0,
+      "delta": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "id": "Cover",
+      "name": "Cover with five holes",
+      "order": 2,
+      "delta": [
+        0,
+        0,
+        30
+      ],
+      "color": [
+        0.35,
+        0.57,
+        0.8
+      ]
+    },
+    {
+      "id": "Insert",
+      "name": "Rotated insert with bore",
+      "order": 3,
+      "delta": [
+        12,
+        0,
+        18
+      ],
+      "color": [
+        0.2,
+        0.65,
+        0.36
+      ]
+    },
+    {
+      "id": "Bolt1",
+      "name": "Fastener 1",
+      "order": 1,
+      "delta": [
+        0,
+        0,
+        -10
+      ],
+      "color": [
+        0.88,
+        0.61,
+        0.2
+      ]
+    },
+    {
+      "id": "Bolt2",
+      "name": "Fastener 2",
+      "order": 1,
+      "delta": [
+        0,
+        0,
+        44
+      ],
+      "color": [
+        0.88,
+        0.61,
+        0.2
+      ]
+    },
+    {
+      "id": "Bolt3",
+      "name": "Fastener 3",
+      "order": 1,
+      "delta": [
+        0,
+        0,
+        44
+      ],
+      "color": [
+        0.88,
+        0.61,
+        0.2
+      ]
+    },
+    {
+      "id": "Bolt4",
+      "name": "Fastener 4",
+      "order": 1,
+      "delta": [
+        0,
+        0,
+        44
+      ],
+      "color": [
+        0.88,
+        0.61,
+        0.2
+      ]
+    }
+  ],
+  "sectionPosition": [
+    0,
+    0,
+    8
+  ]
+}
