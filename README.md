@@ -13,6 +13,16 @@ Export a FreeCAD assembly to a single interactive HTML file with animated assemb
 | [**Complete source and tests (ZIP)**](https://github.com/kshterev/FreeCAD-Assembly-Animation-Exporter/archive/refs/tags/v1.2.zip) | Versioned archive containing documentation, examples and validation files. |
 | [Release notes](https://github.com/kshterev/FreeCAD-Assembly-Animation-Exporter/releases/latest) | Latest published release. |
 
+## Interactive demonstration
+
+![Assembly and disassembly animation of the seven-component test fixture](docs/images/assembly-animation.gif)
+
+*Animated disassembly and reassembly of the synthetic validation fixture, captured from the exported HTML viewer.*
+
+| Assembled | Exploded view | Section view |
+| --- | --- | --- |
+| ![Assembled test fixture](docs/images/assembled.png) | ![Disassembled test fixture](docs/images/exploded.png) | ![Section through the test fixture](docs/images/section.png) |
+
 ## Features
 
 - User-defined straight-line translations in global CAD coordinates (mm).
