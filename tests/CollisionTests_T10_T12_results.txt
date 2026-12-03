@@ -1,6 +1,6 @@
 AssemblyAnimationExporter collision regression tests T10–T12
 CadQuery 2.8.0; OCP 7.9.3.1 (adapter; not native FreeCAD)
-Exporter: /mnt/data/AssemblyAnimationExporter_v1.2.FCMacro
+Exporter: AssemblyAnimationExporter.FCMacro (v1.2)
 SHA256: 0a46760d344f4ac7c9ce118b76511099d6feecfed237fd6306c4679032e25d69
 Units: mm, mm^3; elapsed seconds; reported overlap at first detected sample.
 No CAD document or original exporter is modified.
