@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+*.FCStd1
+*.FCStd.*
+.DS_Store
