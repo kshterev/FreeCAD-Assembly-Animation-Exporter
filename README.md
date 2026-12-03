@@ -4,20 +4,24 @@
 
 Export a FreeCAD assembly to a single interactive HTML file with animated assembly and disassembly, section views, and individual component colors. Recipients can inspect the result in a modern browser without FreeCAD, Internet access, or WebGL. The viewer uses CPU-based Canvas 2D rendering.
 
+[**Open live 3D demo →**](https://kshterev.github.io/FreeCAD-Assembly-Animation-Exporter/examples/Reference_viewer.html)
+
+Explore the interactive assembly directly in your browser. No download or FreeCAD installation is required.
+
 ## Quick downloads
 
 | Download | Description |
 | --- | --- |
 | [**FreeCAD macro (v1.2)**](https://raw.githubusercontent.com/kshterev/FreeCAD-Assembly-Animation-Exporter/v1.2/AssemblyAnimationExporter.FCMacro) | Single self-contained macro; save as `AssemblyAnimationExporter.FCMacro` in your FreeCAD macro directory. |
-| [**Interactive example (ZIP)**](https://raw.githubusercontent.com/kshterev/FreeCAD-Assembly-Animation-Exporter/main/examples/Reference_viewer.zip) | Extract `Reference_viewer.html` and open it locally in a browser. |
+| [**Offline interactive example (ZIP)**](https://raw.githubusercontent.com/kshterev/FreeCAD-Assembly-Animation-Exporter/main/examples/Reference_viewer.zip) | Extract `Reference_viewer.html` and open it locally in a browser. |
 | [**Complete source and tests (ZIP)**](https://github.com/kshterev/FreeCAD-Assembly-Animation-Exporter/archive/refs/tags/v1.2.zip) | Versioned archive containing documentation, examples and validation files. |
 | [Release notes](https://github.com/kshterev/FreeCAD-Assembly-Animation-Exporter/releases/latest) | Latest published release. |
 
 ## Interactive demonstration
 
-![Assembly and disassembly animation of the seven-component test fixture](docs/images/assembly-animation.gif)
+[![Assembly and disassembly animation of the seven-component test fixture](docs/images/assembly-animation.gif)](https://kshterev.github.io/FreeCAD-Assembly-Animation-Exporter/examples/Reference_viewer.html)
 
-*Animated disassembly and reassembly of the synthetic validation fixture, captured from the exported HTML viewer.*
+*Animated disassembly and reassembly of the synthetic validation fixture, captured from the exported HTML viewer. Click the animation to open the live interactive demo.*
 
 | Assembled | Exploded view | Section view |
 | --- | --- | --- |
@@ -36,11 +40,11 @@ Export a FreeCAD assembly to a single interactive HTML file with animated assemb
 
 ## Try the viewer
 
-[**Download the interactive demonstration (ZIP)**](https://raw.githubusercontent.com/kshterev/FreeCAD-Assembly-Animation-Exporter/main/examples/Reference_viewer.zip). Extract `Reference_viewer.html` and open the extracted file in Firefox, Chrome, Edge or another modern browser. No FreeCAD installation or Internet connection is required.
+[**Open the live interactive demonstration**](https://kshterev.github.io/FreeCAD-Assembly-Animation-Exporter/examples/Reference_viewer.html) in Firefox, Chrome, Edge or another modern browser. No download or FreeCAD installation is required.
 
-Alternatively, right-click [the raw HTML file](https://raw.githubusercontent.com/kshterev/FreeCAD-Assembly-Animation-Exporter/v1.2/examples/Reference_viewer.html) and choose **Save link as…** (save it as `Reference_viewer.html`, not `.txt`).
+**For offline viewing:** [Download the interactive demonstration (ZIP)](https://raw.githubusercontent.com/kshterev/FreeCAD-Assembly-Animation-Exporter/main/examples/Reference_viewer.zip). Extract `Reference_viewer.html` and open the extracted file in your browser. Once extracted, no Internet connection is required.
 
-The synthetic seven-component fixture includes a housing, cover, internal insert and four fasteners. GitHub's repository file preview does not execute the interactive HTML; open the downloaded file locally instead.
+The synthetic seven-component fixture includes a housing, cover, internal insert and four fasteners.
 
 ## Installation and use
 
